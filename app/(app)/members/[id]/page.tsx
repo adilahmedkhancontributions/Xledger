@@ -104,25 +104,27 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
         <div className="mb-4 flex items-end justify-between gap-3">
           <div>
             <h2 className="section-title">Monthly event charges</h2>
-            <p className="mt-1 text-[13px] text-sub">Tax, delivery, and extra items are your share of each event month.</p>
+            <p className="mt-1 text-[13px] text-sub">Your share of tax, delivery, and extra items for each event month.</p>
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[680px] text-sm">
+          <table className="w-full min-w-[760px] text-sm">
             <thead>
               <tr className="border-b border-line/15 text-[12px] uppercase tracking-[0.08em] text-sub">
-                {["Month","Tax","Delivery","Extra items","Total billed","Paid to date","Left"].map((h, i) => <th key={h} className={`px-3 py-2.5 font-semibold ${i ? "text-right" : "text-left"}`}>{h}</th>)}
+                {["Month","Tax","Delivery","Extra items","Without extras","Total billed","Paid to date","Left"].map((h, i) => <th key={h} className={`px-3 py-2.5 font-semibold ${i ? "text-right" : "text-left"}`}>{h}</th>)}
               </tr>
             </thead>
             <tbody className="divide-y divide-line/10">
               {monthRows.map((row) => {
                 const left = Math.max(row.billed - row.paid, 0);
+                const noExtra = row.billed - row.extra;
                 return (
                   <tr key={row.month} className="align-middle">
                     <th className="px-3 py-3 text-left font-semibold text-ink">{fmtDate(`${row.month}-01`, { month: "long", year: "numeric" })}</th>
                     <td className="px-3 py-3 text-right tabular-nums">{f(row.tax)}</td>
                     <td className="px-3 py-3 text-right tabular-nums">{f(row.delivery)}</td>
                     <td className="px-3 py-3 text-right tabular-nums">{f(row.extra)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{f(noExtra)}</td>
                     <td className="px-3 py-3 text-right font-medium tabular-nums">{f(row.billed)}</td>
                     <td className="px-3 py-3 text-right tabular-nums text-ok">{f(row.paid)}</td>
                     <td className={`px-3 py-3 text-right font-medium tabular-nums ${left ? "text-bad" : "text-sub"}`}>{f(left)}</td>
@@ -136,6 +138,7 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
                 <td className="px-3 py-3 text-right tabular-nums">{f(totals.tax)}</td>
                 <td className="px-3 py-3 text-right tabular-nums">{f(totals.delivery)}</td>
                 <td className="px-3 py-3 text-right tabular-nums">{f(totals.extra)}</td>
+                <td className="px-3 py-3 text-right tabular-nums">{f(totals.billed - totals.extra)}</td>
                 <td className="px-3 py-3 text-right tabular-nums">{f(totals.billed)}</td>
                 <td className="px-3 py-3 text-right tabular-nums text-ok">{f(totals.paid)}</td>
                 <td className={`px-3 py-3 text-right tabular-nums ${Math.max(totals.billed - totals.paid, 0) ? "text-bad" : "text-sub"}`}>{f(Math.max(totals.billed - totals.paid, 0))}</td>
