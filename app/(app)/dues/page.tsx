@@ -13,7 +13,7 @@ import { ReminderButton } from "@/components/ReminderButton";
 
 export const metadata = { title: "Dues" };
 
-type Line = { user_id: string; event_id: string; title: string; category: string; event_date: string; remaining: number };
+type Line = { created_by:string; user_id: string; event_id: string; title: string; category: string; event_date: string; remaining: number };
 
 export default async function DuesPage() {
   const user = await requireUser();
@@ -21,7 +21,7 @@ export default async function DuesPage() {
     getMembers(),
     getSettings(),
     query<Line>(
-      `SELECT p.user_id, e.id AS event_id, e.title, e.category, e.event_date,
+      `SELECT e.created_by, p.user_id, e.id AS event_id, e.title, e.category, e.event_date,
           p.share - COALESCE((SELECT SUM(amount) FROM payments y WHERE y.event_id = e.id AND y.user_id = p.user_id), 0) AS remaining
        FROM event_participants p JOIN events e ON e.id = p.event_id
        ORDER BY e.event_date ASC`
@@ -71,6 +71,7 @@ export default async function DuesPage() {
             <ul className="divide-list">
               {owing.map((m) => {
                 const ls = byUser.get(m.id) ?? [];
+                const collectible = ls.filter(l => l.created_by === user.id).reduce((sum,l) => sum+l.remaining,0);
                 return (
                   <li key={m.id} className="p-3 sm:p-4">
                     <div className="flex flex-wrap items-center gap-3">
@@ -83,7 +84,7 @@ export default async function DuesPage() {
                         <div className="text-[18px] font-bold text-bad">{f(m.balance)}</div>
                         <div className="text-[12px] text-sub">of {f(m.owed)}</div>
                       </div>
-                      {user.role === "admin" && <PayFromWallet userId={m.id} title={m.name} due={m.balance} balance={m.wallet_balance} />}
+                      {user.role === "admin" && collectible > 0 && <PayFromWallet userId={m.id} title={m.name} due={collectible} balance={m.wallet_balance} />}
                       <ReminderButton name={m.name} phone={m.phone} lines={ls.map((l) => ({ title: l.title, remaining: l.remaining }))} />
                     </div>
                     <ProgressBar value={m.owed ? m.paid / m.owed : 0} className="mt-3 !h-1.5" tone="warn" />

@@ -26,7 +26,7 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
   const [ev, parts, payments, s, members, guestLink] = await Promise.all([getEvent(id), getParticipants(id), getPayments({ eventId: id }), getSettings(), getMemberChoices(), user.role === "admin" ? getEventGuestLink(id) : null]);
   if (!ev) notFound();
   const f = (n: number) => moneyFmt(n, s.currency);
-  const manage = user.role === "admin" || ev.created_by === user.id;
+  const manage = ev.created_by === user.id;
   const cat = catOf(ev.category);
   const pct = ev.target ? ev.collected / ev.target : 0;
   const remaining = Math.max(ev.target - ev.collected, 0);
@@ -54,6 +54,10 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
             </div>
           </div>
 
+          {(ev.tax + ev.delivery + ev.extra > 0 || ev.recipients) && <div className="mt-4 text-sm">
+            <p>Tax {f(ev.tax)} &middot; Delivery {f(ev.delivery)} &middot; Extra items {f(ev.extra)}</p>
+            {ev.recipients && <p className="text-sub">Free food for {ev.recipients}</p>}
+          </div>}
           {ev.description && <p className="mt-4 max-w-2xl break-words text-[15px] leading-relaxed text-sub">{ev.description}</p>}
 
           <div className="mt-5">
@@ -79,7 +83,7 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line/10 pt-3 empty:hidden">
             {user.role === "admin" && <ShareEvent eventId={id} title={ev.title} token={guestLink?.token ?? null} />}
             <EventToolbar
-              ev={{ id: ev.id, title: ev.title, category: ev.category, event_date: ev.event_date, description: ev.description ?? "", payment_note: ev.payment_note ?? "", total_amount: ev.total_amount, split_mode: ev.split_mode, status: ev.status }}
+              ev={{ tax: ev.tax, delivery: ev.delivery, extra: ev.extra, recipients: ev.recipients, id: ev.id, title: ev.title, category: ev.category, event_date: ev.event_date, description: ev.description ?? "", payment_note: ev.payment_note ?? "", total_amount: ev.total_amount, split_mode: ev.split_mode, status: ev.status }}
               manage={manage}
               inEvent={!!me}
               canJoin={ev.status === "open" && ev.split_mode === "equal" && !me}
@@ -142,7 +146,7 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
                   <StatusChip status={p.status} />
                 </div>
                 <div className="col-span-2 flex flex-wrap items-center justify-end gap-1.5 empty:hidden">
-                  {user.role === "admin" && p.remaining > 0 && <PayFromWallet userId={p.user_id} eventId={id} title={p.name + " \u00b7 " + ev.title} due={p.remaining} balance={wallet_balance} />}
+                  {manage && user.role === "admin" && p.remaining > 0 && <PayFromWallet userId={p.user_id} eventId={id} title={p.name + " \u00b7 " + ev.title} due={p.remaining} balance={wallet_balance} />}
                   {manage && <ParticipantControls eventId={ev.id} eventTitle={ev.title} p={p} mode={ev.split_mode} />}
                 </div>
               </li>

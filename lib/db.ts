@@ -49,6 +49,14 @@ export const SCHEMA: string[] = [
     created_at TEXT NOT NULL,
     UNIQUE (event_id, user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS event_charges (
+    event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+    tax INTEGER NOT NULL, delivery INTEGER NOT NULL, extra INTEGER NOT NULL, recipients TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS participant_charges (
+    participant_id TEXT PRIMARY KEY REFERENCES event_participants(id) ON DELETE CASCADE,
+    base INTEGER NOT NULL, tax INTEGER NOT NULL, delivery INTEGER NOT NULL, extra INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY,
     event_id TEXT NOT NULL,
@@ -89,7 +97,8 @@ export const SCHEMA: string[] = [
     actor_id TEXT NOT NULL REFERENCES users(id), event_id TEXT,
     amount INTEGER NOT NULL CHECK(amount > 0), created_at TEXT NOT NULL
   )`,
-  `CREATE TRIGGER IF NOT EXISTS settle_wallet_bills AFTER INSERT ON wallet_bill_requests
+  `DROP TRIGGER IF EXISTS settle_wallet_bills`,
+  `CREATE TRIGGER IF NOT EXISTS settle_owned_wallet_bills AFTER INSERT ON wallet_bill_requests
    BEGIN
      SELECT CASE WHEN NEW.amount > COALESCE((SELECT SUM(amount) FROM wallet_entries WHERE user_id = NEW.user_id),0)
        THEN RAISE(ABORT, 'insufficient_wallet_balance') END;
@@ -105,7 +114,7 @@ export const SCHEMA: string[] = [
          SELECT e.id AS event_id, e.event_date, e.created_at, p.share - COALESCE((
            SELECT SUM(y.amount) FROM payments y WHERE y.user_id = p.user_id AND y.event_id = e.id),0) AS due
          FROM event_participants p JOIN events e ON e.id = p.event_id
-         WHERE p.user_id = NEW.user_id AND (NEW.event_id IS NULL OR e.id = NEW.event_id)
+         WHERE e.created_by = NEW.actor_id AND p.user_id = NEW.user_id AND (NEW.event_id IS NULL OR e.id = NEW.event_id)
        ) WHERE due > 0
      ) WHERE prior < NEW.amount;
      SELECT CASE WHEN changes() = 0 THEN RAISE(ABORT, 'amount_exceeds_bill') END;

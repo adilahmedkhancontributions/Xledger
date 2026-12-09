@@ -24,6 +24,9 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
   const [description, setDescription] = useState("");
   const [note, setNote] = useState("");
   const [mode, setMode] = useState<"equal" | "custom">("equal");
+  const [costs, setCosts] = useState({ tax: 0, delivery: 0, extra: 0 });
+  const [recipients,setRecipients] = useState("");
+  const fees = costs.tax + costs.delivery + costs.extra;
   const [total, setTotal] = useState("");
   const [sel, setSel] = useState<Record<string, boolean>>(() => Object.fromEntries(members.map((m) => [m.id, true])));
   const [shares, setShares] = useState<Record<string, string>>({});
@@ -33,6 +36,7 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
   const chosen = members.filter((m) => sel[m.id]);
   const totalNum = Math.round(Number(total.replace(/,/g, "")) || 0);
   const equalShares = useMemo(() => distribute(totalNum, chosen.length), [totalNum, chosen.length]);
+  const sharedShares = distribute(fees, chosen.length);
   const customSum = chosen.reduce((s, m) => s + (Math.round(Number(shares[m.id]) || 0)), 0);
 
   const setAll = (fn: (m: M) => boolean) => setSel(Object.fromEntries(members.map((m) => [m.id, fn(m)])));
@@ -47,6 +51,7 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
         description,
         payment_note: note,
         split_mode: mode,
+        ...costs, recipients,
         total_amount: totalNum,
         participants: chosen.map((m) => ({ user_id: m.id, share: Math.round(Number(shares[m.id]) || 0), note: notes[m.id] ?? "" })),
       });
@@ -113,10 +118,24 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
           </div>
           {mode === "equal" && (
             <div>
-              <label className="label" htmlFor="total">Total bill</label>
+              <label className="label" htmlFor="total">Base bill before shared charges</label>
               <input id="total" inputMode="numeric" className="input text-[20px] font-semibold" value={total} onChange={(e) => setTotal(e.target.value.replace(/[^\d.,]/g, ""))} placeholder="0" />
             </div>
           )}
+          <fieldset className="space-y-3">
+            <legend className="label">Shared charges</legend>
+            <p className="text-sm text-sub">Tax, delivery and extra food are split equally among the selected people.</p>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {(["tax","delivery","extra"] as const).map(key => <label className="label" key={key}>
+                {{tax:"Tax",delivery:"Delivery",extra:"Extra items"}[key]}
+                <input type="number" min="0" step="1" className="input" placeholder="0"
+                  onChange={e => setCosts(c => ({...c,[key]:Number(e.target.value)}))} />
+              </label>)}
+            </div>
+            <label className="label">Free food for office boys
+              <input className="input" value={recipients} onChange={e => setRecipients(e.target.value)} placeholder="Names and food items (optional)" />
+            </label>
+          </fieldset>
           <div>
             <label className="label" htmlFor="desc">Description <span className="font-normal opacity-70">(optional)</span></label>
             <textarea id="desc" rows={2} className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Any details people should know" />
@@ -137,7 +156,6 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
           </div>
           <div className="mb-3 flex flex-wrap gap-2">
             <button type="button" className="btn btn-gray btn-sm" onClick={() => setAll(() => true)}>Everyone</button>
-            <button type="button" className="btn btn-gray btn-sm" onClick={() => setAll((m) => m.role !== "staff")}>No office boys</button>
             <button type="button" className="btn btn-gray btn-sm" onClick={() => setAll(() => false)}>None</button>
           </div>
 
@@ -157,7 +175,7 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
                       <span className="block truncate text-[15px] font-medium">{m.name}{m.id === meId ? " (you)" : ""}</span>
                       {m.role !== "member" && <span className="text-[12px] text-sub">{ROLE_LABEL[m.role]}</span>}
                     </span>
-                    {on && mode === "equal" && totalNum > 0 && <span className="text-[14px] font-semibold text-sub">{f(equalShares[idx] ?? 0)}</span>}
+                    {on && <span className="text-[14px] font-semibold text-sub">{f((mode === "equal" ? equalShares[idx] : Number(shares[m.id]) || 0) + sharedShares[idx])}</span>}
                   </label>
                   {on && mode === "custom" && (
                     <div className="flex gap-2 px-2 pb-2.5 pl-[70px]">
@@ -186,14 +204,8 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
           <div className="mt-4 rounded-2xl bg-fill/8 p-4">
             <div className="flex items-center justify-between text-[14px]">
               <span className="text-sub">Total</span>
-              <span className="text-[20px] font-bold">{f(mode === "equal" ? totalNum : customSum)}</span>
+              <span className="text-[20px] font-bold">{f((mode === "equal" ? totalNum : customSum) + fees)}</span>
             </div>
-            {mode === "equal" && chosen.length > 0 && totalNum > 0 && (
-              <div className="mt-1 flex items-center justify-between text-[13px]">
-                <span className="text-sub">Each pays</span>
-                <span className="font-semibold">{f(Math.floor(totalNum / chosen.length))}{totalNum % chosen.length ? "+" : ""}</span>
-              </div>
-            )}
           </div>
 
           {error && <p role="alert" className="mt-3 rounded-xl bg-bad/10 px-3.5 py-2.5 text-[14px] font-medium text-bad">{error}</p>}

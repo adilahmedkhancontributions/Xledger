@@ -63,7 +63,7 @@ export const getMember = cache(async (id: string): Promise<Member | null> => {
 
 export function getMemberChoices() {
   return query<Pick<Member, "id" | "name" | "color" | "role">>(
-    "SELECT id, name, color, role FROM users WHERE active=1 ORDER BY name COLLATE NOCASE"
+    "SELECT id, name, color, role FROM users WHERE active=1 AND role <> 'staff' ORDER BY name COLLATE NOCASE"
   );
 }
 
@@ -79,6 +79,7 @@ export type EventRow = {
   payment_note: string | null;
   created_by: string;
   created_at: string;
+  tax: number; delivery: number; extra: number; recipients: string;
   creator_name: string;
   pcount: number;
   target: number;
@@ -88,7 +89,7 @@ export type EventRow = {
 };
 
 const EVENT_SQL = `
-  SELECT e.*, u.name AS creator_name,
+  SELECT e.*, COALESCE(x.tax,0) AS tax, COALESCE(x.delivery,0) AS delivery, COALESCE(x.extra,0) AS extra, COALESCE(x.recipients,'') AS recipients, u.name AS creator_name,
     (SELECT COUNT(*) FROM event_participants p WHERE p.event_id = e.id) AS pcount,
     (SELECT COALESCE(SUM(share), 0) FROM event_participants p WHERE p.event_id = e.id) AS target,
     (SELECT COALESCE(SUM(amount), 0) FROM payments y WHERE y.event_id = e.id) AS collected,
@@ -97,7 +98,7 @@ const EVENT_SQL = `
     (SELECT GROUP_CONCAT(n, ',') FROM (
         SELECT (m.name || '|' || m.color) AS n FROM event_participants p
         JOIN users m ON m.id = p.user_id WHERE p.event_id = e.id ORDER BY p.created_at LIMIT 5)) AS avatars
-  FROM events e LEFT JOIN users u ON u.id = e.created_by`;
+  FROM events e LEFT JOIN event_charges x ON x.event_id=e.id LEFT JOIN users u ON u.id = e.created_by`;
 
 export async function getEvents(): Promise<EventRow[]> {
   return query<EventRow>(`${EVENT_SQL} ORDER BY e.event_date DESC, e.created_at DESC`);
@@ -115,6 +116,7 @@ export type Participant = {
   color: string;
   phone: string | null;
   role: string;
+  base: number; tax: number; delivery: number; extra: number;
   share: number;
   note: string | null;
   paid: number;
@@ -124,10 +126,11 @@ export type Participant = {
 
 export async function getParticipants(eventId: string): Promise<Participant[]> {
   const rows = await query<Omit<Participant, "remaining" | "status">>(
-    `SELECT p.id, p.user_id, u.name, u.color, u.phone, u.role, p.share, p.note,
+    `SELECT p.id, p.user_id, u.name, u.color, u.phone, u.role, p.share, p.note, COALESCE(c.base,p.share) AS base, COALESCE(c.tax,0) AS tax, COALESCE(c.delivery,0) AS delivery, COALESCE(c.extra,0) AS extra,
         COALESCE((SELECT SUM(amount) FROM wallet_entries WHERE user_id = p.user_id),0) AS wallet_balance,
         COALESCE((SELECT SUM(amount) FROM payments y WHERE y.event_id = p.event_id AND y.user_id = p.user_id), 0) AS paid
      FROM event_participants p JOIN users u ON u.id = p.user_id
+     LEFT JOIN participant_charges c ON c.participant_id=p.id
      WHERE p.event_id = ? ORDER BY u.name COLLATE NOCASE`,
     [eventId]
   );
@@ -189,10 +192,12 @@ export async function getActivity(limit = 100): Promise<ActivityRow[]> {
 }
 
 export type DueLine = {
+  created_by: string;
   event_id: string;
   title: string;
   category: string;
   event_date: string;
+  base: number; tax: number; delivery: number; extra: number;
   share: number;
   paid: number;
   remaining: number;
@@ -204,9 +209,10 @@ export type DueLine = {
 /** Every event a member is part of, with their paid/remaining amounts. */
 export async function getMemberLines(userId: string): Promise<DueLine[]> {
   const rows = await query<Omit<DueLine, "remaining" | "status">>(
-    `SELECT e.id AS event_id, e.title, e.category, e.event_date, p.share, p.note, e.status AS event_status,
+    `SELECT e.id AS event_id, e.title, e.category, e.event_date, p.share, p.note, COALESCE(c.base,p.share) AS base, COALESCE(c.tax,0) AS tax, COALESCE(c.delivery,0) AS delivery, COALESCE(c.extra,0) AS extra, e.created_by, e.status AS event_status,
         COALESCE((SELECT SUM(amount) FROM payments y WHERE y.event_id = p.event_id AND y.user_id = p.user_id), 0) AS paid
      FROM event_participants p JOIN events e ON e.id = p.event_id
+     LEFT JOIN participant_charges c ON c.participant_id=p.id
      WHERE p.user_id = ? ORDER BY e.event_date DESC, e.created_at DESC`,
     [userId]
   );
@@ -297,17 +303,17 @@ export type WalletEntry = {
   event_title: string | null;
 };
 
-export function getWalletEntries(userId: string) {
+export function getWalletEntries(userId: string, viewerId: string) {
   return query<WalletEntry>(
     `SELECT w.id, w.kind, w.amount, w.note, w.created_at, u.name AS actor, e.id AS event_id, e.title AS event_title,
-        CASE WHEN w.kind = 'deduction' THEN -w.amount - COALESCE(
+        CASE WHEN w.kind = 'deduction' AND (e.id IS NULL OR e.created_by=?) THEN -w.amount - COALESCE(
           (SELECT SUM(r.amount) FROM wallet_entries r WHERE r.refund_of = w.id), 0)
         ELSE 0 END AS refundable
      FROM wallet_entries w JOIN users u ON u.id = w.actor_id
      LEFT JOIN payments p ON p.id = w.id AND p.method = 'wallet'
      LEFT JOIN events e ON e.id = p.event_id
      WHERE w.user_id = ? ORDER BY w.created_at DESC, w.rowid DESC`,
-    [userId]
+    [viewerId,userId]
   );
 }
 

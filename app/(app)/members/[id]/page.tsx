@@ -24,11 +24,25 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
   const me = await requireUser();
 
   const canViewWallet = me.role === "admin" || me.id === id;
-  const [m, lines, payments, s, entries] = await Promise.all([getMember(id), getMemberLines(id), getPayments({ userId: id, limit: 100 }), getSettings(), canViewWallet ? getWalletEntries(id) : []]);
+  const [m, lines, payments, s, entries] = await Promise.all([getMember(id), getMemberLines(id), getPayments({ userId: id, limit: 100 }), getSettings(), canViewWallet ? getWalletEntries(id, me.id) : []]);
   if (!m) notFound();
   const f = (n: number) => moneyFmt(n, s.currency);
   const isAdmin = me.role === "admin";
+  const collectible = lines.filter(l => l.created_by === me.id).reduce((sum,l) => sum + l.remaining,0);
+  const months = new Map<string, {tax:number; delivery:number; extra:number; billed:number; paid:number}>();
+  for (const l of lines) {
+    const month = l.event_date.slice(0,7);
+    const row = months.get(month) ?? {tax:0, delivery:0, extra:0, billed:0, paid:0};
+    row.tax += l.tax; row.delivery += l.delivery; row.extra += l.extra;
+    row.billed += l.share; row.paid += l.paid;
+    months.set(month,row);
+  }
   const pct = m.owed ? Math.min(m.paid / m.owed, 1) : 1;
+  const monthRows = Array.from(months, ([month, row]) => ({ month, ...row }));
+  const totals = monthRows.reduce(
+    (a, r) => ({ tax: a.tax + r.tax, delivery: a.delivery + r.delivery, extra: a.extra + r.extra, billed: a.billed + r.billed, paid: a.paid + r.paid }),
+    { tax: 0, delivery: 0, extra: 0, billed: 0, paid: 0 }
+  );
 
   return (
     <div className="stagger space-y-6">
@@ -71,8 +85,8 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
         </div>
 
         <div className="mt-6 flex flex-wrap items-center gap-2">
-          {isAdmin && m.balance > 0 && <PayFromWallet userId={id} title={m.name} due={m.balance} balance={m.wallet_balance} />}
-          {m.balance > 0 && <CollectPayment userId={m.id} due={m.balance} />}
+          {isAdmin && collectible > 0 && <PayFromWallet userId={id} title={m.name} due={collectible} balance={m.wallet_balance} />}
+          {collectible > 0 && <CollectPayment userId={m.id} due={collectible} />}
           {m.balance > 0 && (
             <ReminderButton
               name={m.name}
@@ -86,6 +100,50 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
         </div>
       </section>
 
+      {monthRows.length > 0 && <section className="card p-5 sm:p-6">
+        <div className="mb-4 flex items-end justify-between gap-3">
+          <div>
+            <h2 className="section-title">Monthly event charges</h2>
+            <p className="mt-1 text-[13px] text-sub">Tax, delivery, and extra items are your share of each event month.</p>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[680px] text-sm">
+            <thead>
+              <tr className="border-b border-line/15 text-[12px] uppercase tracking-[0.08em] text-sub">
+                {["Month","Tax","Delivery","Extra items","Total billed","Paid to date","Left"].map((h, i) => <th key={h} className={`px-3 py-2.5 font-semibold ${i ? "text-right" : "text-left"}`}>{h}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/10">
+              {monthRows.map((row) => {
+                const left = Math.max(row.billed - row.paid, 0);
+                return (
+                  <tr key={row.month} className="align-middle">
+                    <th className="px-3 py-3 text-left font-semibold text-ink">{fmtDate(`${row.month}-01`, { month: "long", year: "numeric" })}</th>
+                    <td className="px-3 py-3 text-right tabular-nums">{f(row.tax)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{f(row.delivery)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{f(row.extra)}</td>
+                    <td className="px-3 py-3 text-right font-medium tabular-nums">{f(row.billed)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-ok">{f(row.paid)}</td>
+                    <td className={`px-3 py-3 text-right font-medium tabular-nums ${left ? "text-bad" : "text-sub"}`}>{f(left)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr className="border-t border-line/15 bg-fill/6 font-semibold">
+                <th className="px-3 py-3 text-left">Total</th>
+                <td className="px-3 py-3 text-right tabular-nums">{f(totals.tax)}</td>
+                <td className="px-3 py-3 text-right tabular-nums">{f(totals.delivery)}</td>
+                <td className="px-3 py-3 text-right tabular-nums">{f(totals.extra)}</td>
+                <td className="px-3 py-3 text-right tabular-nums">{f(totals.billed)}</td>
+                <td className="px-3 py-3 text-right tabular-nums text-ok">{f(totals.paid)}</td>
+                <td className={`px-3 py-3 text-right tabular-nums ${Math.max(totals.billed - totals.paid, 0) ? "text-bad" : "text-sub"}`}>{f(Math.max(totals.billed - totals.paid, 0))}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>}
       {canViewWallet && <MemberWallet userId={id} balance={m.wallet_balance} currency={s.currency} entries={entries} canManage={isAdmin} />}
 
       <section className="card p-5 sm:p-6">
@@ -100,6 +158,7 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
                   <CategoryTile category={l.category} size={42} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[15px] font-semibold">{l.title}</div>
+                    {(l.tax+l.delivery+l.extra)>0 && <div className="text-xs text-sub">Base {f(l.base)} &middot; Tax {f(l.tax)} &middot; Delivery {f(l.delivery)} &middot; Extras {f(l.extra)}</div>}
                     <div className="truncate text-[13px] text-sub">{fmtDate(l.event_date)}{l.note ? ` · ${l.note}` : ""}</div>
                   </div>
                   <div className="text-right">

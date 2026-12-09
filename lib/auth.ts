@@ -62,7 +62,7 @@ export const getUser = cache(async (): Promise<SessionUser | null> => {
       "SELECT id, name, email, phone, role, color, active FROM users WHERE id = ?",
       [id]
     );
-    if (!u || !u.active) return null;
+    if (!u || !u.active || u.role === "staff") return null;
     return { id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, color: u.color };
   } catch {
     return null;

@@ -24,6 +24,7 @@ import { useMoney } from "@/components/ui/Money";
 import { ReminderButton } from "@/components/ReminderButton";
 
 type Ev = {
+  tax: number; delivery: number; extra: number; recipients: string;
   id: string; title: string; category: string; event_date: string; description: string;
   payment_note: string; total_amount: number; split_mode: "equal" | "custom"; status: "open" | "closed";
 };
@@ -69,11 +70,20 @@ export function EventToolbar({ ev, manage, canJoin, canLeave }: { ev: Ev; manage
               </div>
               {ev.split_mode === "equal" && (
                 <div>
-                  <label className="label">Total bill</label>
-                  <input name="total_amount" inputMode="numeric" defaultValue={ev.total_amount} className="input" />
+                  <label className="label">Base bill before shared charges</label>
+                  <input name="total_amount" inputMode="numeric" defaultValue={ev.total_amount - ev.tax - ev.delivery - ev.extra} className="input" />
                   <p className="mt-1.5 ml-1 text-[12px] text-sub">Changing this re-splits everyone&apos;s share equally.</p>
                 </div>
               )}
+              <div className="grid gap-3 sm:grid-cols-3">
+                {(["tax","delivery","extra"] as const).map(key => <label key={key} className="label">
+                  {{tax:"Tax",delivery:"Delivery",extra:"Extra items"}[key]}
+                  <input type="number" name={key} min="0" step="1" defaultValue={ev[key]} className="input" />
+                </label>)}
+              </div>
+              <label className="label">Free food for office boys
+                <input name="recipients" defaultValue={ev.recipients} className="input" placeholder="Names and food items" />
+              </label>
               <div>
                 <label className="label">Description</label>
                 <textarea name="description" rows={2} defaultValue={ev.description} className="input" />
@@ -225,7 +235,7 @@ export function ParticipantControls({
               {mode === "custom" && (
                 <div>
                   <label className="label">Amount owed</label>
-                  <input name="share" inputMode="numeric" defaultValue={p.share} className="input" />
+                  <input name="share" inputMode="numeric" defaultValue={p.base} className="input" />
                 </div>
               )}
               <div>

@@ -17,7 +17,6 @@ export function AddMemberForm() {
           <label className="label">Role</label>
           <select name="role" className="input" defaultValue="member">
             <option value="member">Member</option>
-            <option value="staff">Office Boy</option>
             <option value="admin">Admin</option>
           </select>
         </div>
@@ -61,7 +60,7 @@ export function EditMember({
                 <label className="label">Role</label>
                 <select name="role" defaultValue={m.role} className="input">
                   <option value="member">Member</option>
-                  <option value="staff">Office Boy</option>
+                  {m.role === "staff" && <option value="staff">Office Boy</option>}
                   <option value="admin">Admin</option>
                 </select>
               </div>
@@ -84,11 +83,11 @@ export function EditMember({
             <Submit>Save</Submit>
           </ActionForm>
 
-          <ActionForm action={(fd) => resetPasswordAction(m.id, fd)} className="space-y-3 border-t border-line/10 pt-5">
+          {m.role !== "staff" && <ActionForm action={(fd) => resetPasswordAction(m.id, fd)} className="space-y-3 border-t border-line/10 pt-5">
             <h3 className="flex items-center gap-2 text-[15px] font-semibold"><KeyRound className="h-4 w-4" /> {m.has_login ? "Reset password" : "Give login access"}</h3>
             <input name="password" type="password" className="input" placeholder="New password (8+ chars)" autoComplete="new-password" />
             <Submit className="btn btn-gray w-full">{m.has_login ? "Set new password" : "Enable login"}</Submit>
-          </ActionForm>
+          </ActionForm>}
 
           {!isSelf && (
             <div className="border-t border-line/10 pt-5">
@@ -111,7 +110,7 @@ export function EditMember({
 
 export function CollectPayment({ userId, due }: { userId: string; due: number }) {
   return (
-    <Sheet trigger={<><Banknote className="h-4 w-4" /> Collect payment</>} triggerClass="btn btn-primary" title="Collect payment" subtitle="Applied to the oldest unpaid events first.">
+    <Sheet trigger={<><Banknote className="h-4 w-4" /> Collect payment</>} triggerClass="btn btn-primary" title="Collect payment" subtitle="Applied to the oldest unpaid events you created first.">
       <ActionForm action={(fd) => payBulkAction(userId, fd)}>
         <div className="grid grid-cols-2 gap-3">
           <div>

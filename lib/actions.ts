@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { createSession, destroySession, getUser, requireUser, type SessionUser } from "./auth";
 import { one, query, run, tx, uid, now } from "./db";
 import { distribute, moneyFmt, AVATAR_COLORS } from "./meta";
+import { rebalance } from "./event-charges";
 import { getSettings } from "./queries";
 
 export type Result = { ok: boolean; error?: string; message?: string; redirect?: string; id?: string };
@@ -43,27 +44,18 @@ type EventRec = {
 async function loadEvent(id: string) {
   return one<EventRec>("SELECT * FROM events WHERE id = ?", [id]);
 }
-const canManage = (ev: EventRec, u: SessionUser) => u.role === "admin" || ev.created_by === u.id;
+const canManage = (ev: EventRec, u: SessionUser) => ev.created_by === u.id;
 
-/** Re-balance shares (equal mode) or total (custom mode) after the participant list changes. */
-async function recalc(eventId: string) {
-  const ev = await loadEvent(eventId);
-  if (!ev) return;
-  const parts = await query<{ id: string; share: number }>(
-    "SELECT id, share FROM event_participants WHERE event_id = ? ORDER BY rowid",
-    [eventId]
-  );
-  const stmts: { sql: string; args: (string | number)[] }[] = [];
-  if (ev.split_mode === "equal") {
-    const shares = distribute(ev.total_amount, parts.length);
-    parts.forEach((p, i) => {
-      if (p.share !== shares[i]) stmts.push({ sql: "UPDATE event_participants SET share = ? WHERE id = ?", args: [shares[i], p.id] });
-    });
-  } else {
-    const total = parts.reduce((s, p) => s + p.share, 0);
-    stmts.push({ sql: "UPDATE events SET total_amount = ? WHERE id = ?", args: [total, eventId] });
-  }
-  await tx(stmts);
+type Charges = { tax: number; delivery: number; extra: number; recipients: string };
+function saveCharges(id: string, c: Charges) {
+  return { sql: "INSERT OR REPLACE INTO event_charges(event_id,tax,delivery,extra,recipients) VALUES (?,?,?,?,?)",
+    args: [id,c.tax,c.delivery,c.extra,c.recipients.trim()] };
+}
+const validAmount = (n: number) => Number.isSafeInteger(n) && n >= 0;
+async function eligible(ids: string[]) {
+  const people = await query<{id:string}>("SELECT id FROM users WHERE active=1 AND role <> 'staff'");
+  const allowed = new Set(people.map(p => p.id));
+  return new Set(ids).size === ids.length && ids.every(id => allowed.has(id));
 }
 
 async function paidBy(eventId: string, userId: string) {
@@ -83,7 +75,7 @@ export async function loginAction(fd: FormData): Promise<Result> {
   const password = String(fd.get("password") ?? "");
   if (!email || !password) return fail("Enter your email and password.");
   const u = await one<{ id: string; password_hash: string | null; active: number }>(
-    "SELECT id, password_hash, active FROM users WHERE lower(email) = ?",
+    "SELECT id, password_hash, active FROM users WHERE lower(email) = ? AND role <> 'staff'",
     [email]
   );
   if (!u || !u.password_hash || !(await bcrypt.compare(password, u.password_hash))) {
@@ -116,13 +108,14 @@ export async function signupAction(fd: FormData): Promise<Result> {
   }
 
   const hash = await bcrypt.hash(password, 10);
-  const existing = await one<{ id: string; password_hash: string | null }>(
-    "SELECT id, password_hash FROM users WHERE lower(email) = ?",
+  const existing = await one<{ id: string; role: string; password_hash: string | null }>(
+    "SELECT id, role, password_hash FROM users WHERE lower(email) = ?",
     [email]
   );
 
   let userId: string;
   if (existing) {
+    if (existing.role === "staff") return fail("Office boys are food recipients only.");
     if (existing.password_hash) return fail("An account with this email already exists. Try signing in.");
     // admin pre-created this profile — let the person claim it
     userId = existing.id;
@@ -158,7 +151,7 @@ export async function logoutAction(): Promise<Result> {
 /* Events                                                              */
 /* ------------------------------------------------------------------ */
 
-export type NewEventPayload = {
+export type NewEventPayload = Charges & {
   title: string;
   category: string;
   event_date: string;
@@ -177,18 +170,23 @@ export async function createEventAction(p: NewEventPayload): Promise<Result> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(p.event_date)) return fail("Pick a valid date.");
   const category = ["food", "sports", "trip", "other"].includes(p.category) ? p.category : "other";
 
+  if (![p.tax,p.delivery,p.extra].every(validAmount)) return fail("Enter whole, non-negative shared charges.");
+  if (typeof p.recipients !== "string" || !["custom","equal"].includes(p.split_mode)) return fail("Check the event details.");
+  if (!(await eligible(p.participants.map(x => x.user_id)))) return fail("Select active paying members.");
   let shares: number[];
   let total: number;
   if (p.split_mode === "equal") {
-    total = Math.round(Number(p.total_amount));
-    if (!(total > 0)) return fail("Enter the total amount.");
+    total = p.total_amount;
+    if (!validAmount(total)) return fail("Enter a valid base bill.");
     shares = distribute(total, p.participants.length);
   } else {
-    shares = p.participants.map((x) => Math.max(0, Math.round(Number(x.share) || 0)));
+    shares = p.participants.map(x => x.share);
+    if (!shares.every(validAmount)) return fail("Enter valid whole amounts for each base order.");
     total = shares.reduce((a, b) => a + b, 0);
-    if (total <= 0) return fail("Enter an amount for at least one person.");
   }
 
+  total += p.tax + p.delivery + p.extra;
+  if (!validAmount(total) || !total) return fail("Enter a valid event total.");
   const id = uid();
   const t = now();
   const s = await getSettings();
@@ -202,6 +200,7 @@ export async function createEventAction(p: NewEventPayload): Promise<Result> {
       sql: "INSERT INTO event_participants (id, event_id, user_id, share, note, created_at) VALUES (?,?,?,?,?,?)",
       args: [uid(), id, x.user_id, shares[i], x.note?.trim() || null, t],
     })),
+    saveCharges(id,p), ...rebalance(id),
     logStmt(user.id, "event", `${user.name} created “${title}” — ${moneyFmt(total, s.currency)} across ${p.participants.length} people`, id),
   ];
   await tx(stmts);
@@ -212,21 +211,25 @@ export async function updateEventAction(eventId: string, fd: FormData): Promise<
   const user = await requireUser();
   const ev = await loadEvent(eventId);
   if (!ev) return fail("Event not found.");
-  if (!canManage(ev, user)) return fail("Only the organiser or an admin can edit this event.");
+  if (!canManage(ev, user)) return fail("Only the organiser can edit this event.");
   const title = str(fd, "title");
   if (title.length < 2) return fail("Title is too short.");
   const category = str(fd, "category");
-  let total = ev.total_amount;
-  if (ev.split_mode === "equal") {
-    total = int(fd, "total_amount");
-    if (!(total > 0)) return fail("Enter a valid total.");
-  }
-  await run(
-    "UPDATE events SET title=?, description=?, category=?, event_date=?, payment_note=?, total_amount=? WHERE id=?",
-    [title, str(fd, "description") || null, ["food", "sports", "trip", "other"].includes(category) ? category : ev.category, str(fd, "event_date") || ev.event_date, str(fd, "payment_note") || null, total, eventId]
-  );
-  await recalc(eventId);
-  await tx([logStmt(user.id, "event", `${user.name} updated “${title}”`, eventId)]);
+  const charges = { tax: Number(str(fd,"tax")), delivery: Number(str(fd,"delivery")), extra: Number(str(fd,"extra")), recipients: str(fd,"recipients") };
+  if (![charges.tax,charges.delivery,charges.extra].every(validAmount)) return fail("Enter valid whole shared charges.");
+  const base = ev.split_mode === "equal" ? Number(str(fd, "total_amount")) : 0;
+  const total = ev.split_mode === "equal" ? base + charges.tax + charges.delivery + charges.extra : ev.total_amount;
+  if (ev.split_mode === "equal" && (!validAmount(base) || !total)) return fail("Enter a valid base bill.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str(fd,"event_date"))) return fail("Pick a valid date.");
+  if (charges.tax + charges.delivery + charges.extra && !(await one(
+    "SELECT 1 FROM event_participants p JOIN users u ON u.id=p.user_id WHERE p.event_id=? AND u.role<>'staff'", [eventId])))
+    return fail("Add a paying participant before entering shared charges.");
+  await tx([
+    { sql: "UPDATE events SET title=?, description=?, category=?, event_date=?, payment_note=?, total_amount=? WHERE id=?",
+      args: [title,str(fd,"description"),category,str(fd,"event_date") || ev.event_date,str(fd,"payment_note"),total,eventId] },
+    saveCharges(eventId, charges), ...rebalance(eventId),
+    logStmt(user.id,"event",`${user.name} updated "${title}"`,eventId)
+  ]);
   return ok("Event updated");
 }
 
@@ -278,9 +281,10 @@ export async function addParticipantsAction(eventId: string, fd: FormData): Prom
   const user = await requireUser();
   const ev = await loadEvent(eventId);
   if (!ev) return fail("Event not found.");
-  if (!canManage(ev, user)) return fail("Only the organiser or an admin can add people.");
+  if (!canManage(ev, user)) return fail("Only the organiser can add people.");
   const ids = fd.getAll("user_id").map(String).filter(Boolean);
   if (!ids.length) return fail("Select at least one person.");
+  if (!(await eligible(ids))) return fail("Select active paying members.");
   const share = ev.split_mode === "custom" ? Math.max(0, int(fd, "share") || 0) : 0;
   const t = now();
   await tx([
@@ -288,9 +292,9 @@ export async function addParticipantsAction(eventId: string, fd: FormData): Prom
       sql: "INSERT OR IGNORE INTO event_participants (id, event_id, user_id, share, note, created_at) VALUES (?,?,?,?,NULL,?)",
       args: [uid(), eventId, id, share, t],
     })),
+    ...rebalance(eventId),
     logStmt(user.id, "event", `${user.name} added ${ids.length} ${ids.length === 1 ? "person" : "people"} to “${ev.title}”`, eventId),
   ]);
-  await recalc(eventId);
   return ok(`Added ${ids.length} ${ids.length === 1 ? "person" : "people"}`);
 }
 
@@ -304,8 +308,11 @@ export async function updateParticipantAction(participantId: string, fd: FormDat
   if (ev.split_mode === "custom") {
     const share = int(fd, "share");
     if (!(share >= 0)) return fail("Enter a valid amount.");
-    await run("UPDATE event_participants SET share = ?, note = ? WHERE id = ?", [share, note, participantId]);
-    await recalc(ev.id);
+    await tx([
+      { sql: "UPDATE participant_charges SET base=? WHERE participant_id=?", args: [share,participantId] },
+      { sql: "UPDATE event_participants SET share=?, note=? WHERE id=?", args: [share,note,participantId] },
+      ...rebalance(ev.id)
+    ]);
   } else {
     await run("UPDATE event_participants SET note = ? WHERE id = ?", [note, participantId]);
   }
@@ -324,9 +331,9 @@ export async function removeParticipantAction(participantId: string): Promise<Re
   const who = await one<{ name: string }>("SELECT name FROM users WHERE id = ?", [p.user_id]);
   await tx([
     { sql: "DELETE FROM event_participants WHERE id = ?", args: [participantId] },
+    ...rebalance(ev.id),
     logStmt(user.id, "event", `${user.name} removed ${who?.name ?? "someone"} from “${ev.title}”`, ev.id),
   ]);
-  await recalc(ev.id);
   return ok("Removed");
 }
 
@@ -336,9 +343,7 @@ export async function joinEventAction(eventId: string): Promise<Result> {
   if (!ev) return fail("Event not found.");
   if (ev.status !== "open") return fail("This event is closed.");
   if (ev.split_mode !== "equal") return fail("Ask the organiser to add you to this event.");
-  await run("INSERT OR IGNORE INTO event_participants (id, event_id, user_id, share, note, created_at) VALUES (?,?,?,0,NULL,?)", [uid(), eventId, user.id, now()]);
-  await recalc(eventId);
-  await tx([logStmt(user.id, "event", `${user.name} joined “${ev.title}”`, eventId)]);
+  await tx([{ sql: "INSERT OR IGNORE INTO event_participants (id, event_id, user_id, share, note, created_at) VALUES (?,?,?,0,NULL,?)", args: [uid(), eventId, user.id, now()] }, ...rebalance(eventId), logStmt(user.id, "event", `${user.name} joined “${ev.title}”`, eventId)]);
   return ok("You're in!");
 }
 
@@ -348,9 +353,7 @@ export async function leaveEventAction(eventId: string): Promise<Result> {
   if (!ev) return fail("Event not found.");
   if (ev.status !== "open") return fail("This event is closed.");
   if ((await paidBy(eventId, user.id)) !== 0) return fail("You've already paid — ask the organiser to refund you first.");
-  await run("DELETE FROM event_participants WHERE event_id = ? AND user_id = ?", [eventId, user.id]);
-  await recalc(eventId);
-  await tx([logStmt(user.id, "event", `${user.name} left “${ev.title}”`, eventId)]);
+  await tx([{ sql: "DELETE FROM event_participants WHERE event_id = ? AND user_id = ?", args: [eventId, user.id] }, ...rebalance(eventId), logStmt(user.id, "event", `${user.name} left “${ev.title}”`, eventId)]);
   return ok("You've left the event");
 }
 
@@ -372,7 +375,7 @@ export async function recordPaymentAction(eventId: string, userId: string, fd: F
   const user = await requireUser();
   const ev = await loadEvent(eventId);
   if (!ev) return fail("Event not found.");
-  if (!canManage(ev, user)) return fail("Only the organiser or an admin can record payments.");
+  if (!canManage(ev, user)) return fail("Only the organiser can record payments.");
   const part = await one<{ share: number; name: string }>(
     "SELECT p.share, u.name FROM event_participants p JOIN users u ON u.id = p.user_id WHERE p.event_id = ? AND p.user_id = ?",
     [eventId, userId]
@@ -411,7 +414,7 @@ export async function markPaidAction(eventId: string, userId: string): Promise<R
   const user = await requireUser();
   const ev = await loadEvent(eventId);
   if (!ev) return fail("Event not found.");
-  if (!canManage(ev, user)) return fail("Only the organiser or an admin can record payments.");
+  if (!canManage(ev, user)) return fail("Only the organiser can record payments.");
   const part = await one<{ share: number; name: string }>(
     "SELECT p.share, u.name FROM event_participants p JOIN users u ON u.id = p.user_id WHERE p.event_id = ? AND p.user_id = ?",
     [eventId, userId]
@@ -459,9 +462,9 @@ export async function payBulkAction(userId: string, fd: FormData): Promise<Resul
     `SELECT e.id AS event_id, e.title,
         p.share - COALESCE((SELECT SUM(amount) FROM payments y WHERE y.event_id = e.id AND y.user_id = p.user_id), 0) AS remaining
      FROM event_participants p JOIN events e ON e.id = p.event_id
-     WHERE p.user_id = ? ${user.role === "admin" ? "" : "AND e.created_by = ?"}
+     WHERE p.user_id = ? AND e.created_by = ?
      ORDER BY e.event_date ASC, e.created_at ASC`,
-    user.role === "admin" ? [userId] : [userId, user.id]
+    [userId, user.id]
   );
   const open = lines.filter((l) => l.remaining > 0);
   const totalDue = open.reduce((s, l) => s + l.remaining, 0);
@@ -505,7 +508,8 @@ export async function addMemberAction(fd: FormData): Promise<Result> {
   const name = str(fd, "name");
   const email = str(fd, "email").toLowerCase();
   const password = String(fd.get("password") ?? "");
-  const role = ["admin", "member", "staff"].includes(str(fd, "role")) ? str(fd, "role") : "member";
+  if (str(fd,"role") === "staff") return fail("Mention office boys in the free food field on the event.");
+  const role = str(fd,"role") === "admin" ? "admin" : "member";
   if (name.length < 2) return fail("Enter a name.");
   if (email && !EMAIL.test(email)) return fail("That email doesn't look right.");
   if (password && !email) return fail("Add an email address to give this person a login.");
@@ -531,6 +535,7 @@ export async function updateMemberAction(userId: string, fd: FormData): Promise<
   const name = str(fd, "name");
   const email = str(fd, "email").toLowerCase();
   const role = ["admin", "member", "staff"].includes(str(fd, "role")) ? str(fd, "role") : cur.role;
+  if (role === "staff" && cur.role !== "staff") return fail("Mention office boys on the event instead.");
   const active = fd.get("active") === "on" ? 1 : 0;
   if (name.length < 2) return fail("Enter a name.");
   if (email && !EMAIL.test(email)) return fail("That email doesn't look right.");
@@ -547,7 +552,7 @@ export async function resetPasswordAction(userId: string, fd: FormData): Promise
   if (!admin) return fail("Only admins can do that.");
   const password = String(fd.get("password") ?? "");
   if (password.length < 8) return fail("Password must be at least 8 characters.");
-  const u = await one<{ email: string | null; name: string }>("SELECT email, name FROM users WHERE id = ?", [userId]);
+  const u = await one<{ email: string | null; name: string }>("SELECT email, name FROM users WHERE id = ? AND role <> 'staff'", [userId]);
   if (!u) return fail("Person not found.");
   if (!u.email) return fail("Add an email address first — it's used to sign in.");
   await run("UPDATE users SET password_hash = ? WHERE id = ?", [await bcrypt.hash(password, 10), userId]);
@@ -563,7 +568,7 @@ export async function deleteMemberAction(userId: string): Promise<Result> {
     "SELECT (SELECT COUNT(*) FROM event_participants WHERE user_id = ?) + (SELECT COUNT(*) FROM payments WHERE user_id = ?) + (SELECT COUNT(*) FROM wallet_entries WHERE user_id = ? OR actor_id = ?) AS c",
     [userId, userId, userId, userId]
   );
-  if ((used?.c ?? 0) > 0) return fail("This person has history. Deactivate them instead to keep the records intact.");
+  if ((used?.c ?? 0) > 0 || await one("SELECT 1 FROM events WHERE created_by=? LIMIT 1",[userId])) return fail("This person has history. Deactivate them instead to keep the records intact.");
   const u = await one<{ name: string }>("SELECT name FROM users WHERE id = ?", [userId]);
   await tx([
     { sql: "DELETE FROM users WHERE id = ?", args: [userId] },
@@ -649,6 +654,9 @@ export async function recordWalletAction(userId: string, requestId: string, fd: 
   if (!/^[\da-f-]{36}$/i.test(requestId) || !["deposit", "deduction", "withdrawal", "refund"].includes(kind))
     return fail("Reopen the wallet form and try again.");
   if (!Number.isSafeInteger(value) || value <= 0) return fail("Enter a positive whole amount.");
+  if (refundOf && await one(
+    "SELECT 1 FROM payments p JOIN events e ON e.id=p.event_id WHERE p.id=? AND e.created_by<>?", [refundOf, admin.id]
+  )) return fail("Only the event creator can refund this bill.");
   if (note.length > 200) return fail("Keep the note within 200 characters.");
   const amount = kind === "deduction" || kind === "withdrawal" ? -value : value;
 
