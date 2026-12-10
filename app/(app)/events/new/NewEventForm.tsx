@@ -132,7 +132,7 @@ export function NewEventForm({ members, meId }: { members: M[]; meId: string }) 
                   onChange={e => setCosts(c => ({...c,[key]:Number(e.target.value)}))} />
               </label>)}
             </div>
-            <label className="label">Free food for office boys
+            <label className="label">Extra food Items
               <input className="input" value={recipients} onChange={e => setRecipients(e.target.value)} placeholder="Names and food items (optional)" />
             </label>
           </fieldset>

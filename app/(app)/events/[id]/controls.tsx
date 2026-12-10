@@ -81,7 +81,7 @@ export function EventToolbar({ ev, manage, canJoin, canLeave }: { ev: Ev; manage
                   <input type="number" name={key} min="0" step="1" defaultValue={ev[key]} className="input" />
                 </label>)}
               </div>
-              <label className="label">Free food for office boys
+              <label className="label">Extra food Items
                 <input name="recipients" defaultValue={ev.recipients} className="input" placeholder="Names and food items" />
               </label>
               <div>

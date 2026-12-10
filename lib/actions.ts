@@ -115,7 +115,7 @@ export async function signupAction(fd: FormData): Promise<Result> {
 
   let userId: string;
   if (existing) {
-    if (existing.role === "staff") return fail("Office boys are food recipients only.");
+    if (existing.role === "staff") return fail("Extra food Items recipients only.");
     if (existing.password_hash) return fail("An account with this email already exists. Try signing in.");
     // admin pre-created this profile — let the person claim it
     userId = existing.id;
@@ -508,7 +508,7 @@ export async function addMemberAction(fd: FormData): Promise<Result> {
   const name = str(fd, "name");
   const email = str(fd, "email").toLowerCase();
   const password = String(fd.get("password") ?? "");
-  if (str(fd,"role") === "staff") return fail("Mention office boys in the free food field on the event.");
+  if (str(fd,"role") === "staff") return fail("Extra food Items in the Extra food Items field on the event.");
   const role = str(fd,"role") === "admin" ? "admin" : "member";
   if (name.length < 2) return fail("Enter a name.");
   if (email && !EMAIL.test(email)) return fail("That email doesn't look right.");
@@ -535,7 +535,7 @@ export async function updateMemberAction(userId: string, fd: FormData): Promise<
   const name = str(fd, "name");
   const email = str(fd, "email").toLowerCase();
   const role = ["admin", "member", "staff"].includes(str(fd, "role")) ? str(fd, "role") : cur.role;
-  if (role === "staff" && cur.role !== "staff") return fail("Mention office boys on the event instead.");
+  if (role === "staff" && cur.role !== "staff") return fail("Mention Extra food Items on the event instead.");
   const active = fd.get("active") === "on" ? 1 : 0;
   if (name.length < 2) return fail("Enter a name.");
   if (email && !EMAIL.test(email)) return fail("That email doesn't look right.");
